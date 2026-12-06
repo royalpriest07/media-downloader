@@ -1,0 +1,50 @@
+name: Build Windows app
+
+on:
+  push:
+    branches: [main]
+    paths: [media_downloader.py, requirements.txt, .github/workflows/build.yml]
+  schedule:
+    - cron: "17 6 1 * *"   # monthly rebuild so the app has the newest yt-dlp (sites change often)
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt pyinstaller
+
+      - name: Collect ffmpeg and Deno to pack inside the app
+        run: python -c "import os, shutil, deno, imageio_ffmpeg; os.makedirs('bin', exist_ok=True); shutil.copy(imageio_ffmpeg.get_ffmpeg_exe(), 'bin/ffmpeg.exe'); shutil.copy(deno.find_deno_bin(), 'bin/deno.exe')"
+
+      - name: Build MediaDownloader.exe
+        run: pyinstaller --noconfirm --onefile --windowed --name MediaDownloader --add-binary "bin/ffmpeg.exe;." --add-binary "bin/deno.exe;." media_downloader.py
+
+      - name: Check the .exe has everything inside
+        shell: pwsh
+        run: |
+          $p = Start-Process dist/MediaDownloader.exe -ArgumentList "--selftest" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Self-test failed: ffmpeg, Deno or the YouTube helper is missing from the .exe" }
+          "{0:N0} MB" -f ((Get-Item dist/MediaDownloader.exe).Length / 1MB)
+
+      - name: Try a real YouTube download (informational)
+        continue-on-error: true
+        run: python media_downloader.py "https://www.youtube.com/watch?v=jNQXAC9IVRw" -q 360 -o test-download
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "v1.0.${{ github.run_number }}" dist/MediaDownloader.exe
+          --title "Media Downloader v1.0.${{ github.run_number }}" --latest
+          --notes "Download **MediaDownloader.exe** below, double-click it, paste a video link and click Download. No install needed. If Windows says it protected your PC, click More info, then Run anyway."
